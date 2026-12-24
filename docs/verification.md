@@ -1,6 +1,37 @@
 # Verification
 
-## Setup
+## Hardware-tested setups
+
+### Setup A — XREAL Air 2 + Google Pixel 11 Pro + Windows PC (`early-hdcp` on official `1140`)
+
+| | |
+|---|---|
+| Glasses | XREAL Air 2, PID `0x0428`, projectCode `0x0900` |
+| Phone | Google Pixel 11 Pro — 1080p60, HBR (`rate=1`), 4 lanes (`dwc_dptx`) |
+| PC | Windows 11 (USB-C DisplayPort) |
+| Base firmware | Official XREAL DP `1140` (`350BACE3…`) + official MCU `09.1.00.180_20240507.bin` (`C07633E9…`) |
+| Flashed image | `mkcalc` + `early-hdcp` (`5DA57C8D9EEA9FFAE5A1F7B7CC9D2FD66C2A07ACB2B9CAD58AD0324ED62CC086`) |
+
+#### Results (`mkcalc` + `early-hdcp`)
+
+| Host | Test | Result |
+|---|---|---|
+| Pixel 11 Pro | Home screen / normal apps (1080p60) | **Clean picture**, zero black bar, zero stutter |
+| Pixel 11 Pro | **Netflix** (HDCP protected playback) | **Plays cleanly on glasses**, zero glitching |
+| Windows PC | Desktop (1080p60) | **Clean picture**, zero black bar, zero stutter |
+| Windows PC | **Netflix in Chrome** (HDCP protected playback) | **Plays cleanly on glasses**, zero glitching |
+
+#### HDCP approaches tested on Setup A
+
+| DP image (official `1140` base) | Pixel 11 Pro | Windows Desktop |
+|---|---|---|
+| `mkcalc` + `off` (`nohdcp`, `82F168B4…`) | Clean picture, **no Netflix** (HDCP off) | Clean picture, no HDCP |
+| `mkcalc` + deferred `0x91FD` (`defer`, `defer-fast`, `defer-passive`, `defer-no-reset`, `defer-hdcp14`) | Picture with **~2 s horizontal black bar + stutter**, **no Netflix** (`dwc_dptx` aborted HDCP at `t = 1.03 s` before `0666 == 1`) | **~2 s horizontal black bar** even on desktop with no HDCP active (caused by running `0x91FD` after video started) |
+| **`mkcalc` + `early-hdcp` (`5DA57C8D…`)** | **Clean picture + Netflix working (zero glitching)** | **Clean picture + Netflix working (zero glitching)** |
+
+---
+
+### Setup B — Upstream baseline: XREAL Air 2 Pro + Google Pixel 10 Pro + Linux (`off` / `nohdcp` on nyan base)
 
 | | |
 |---|---|
@@ -9,51 +40,22 @@
 | Laptop | AMD Radeon 880M (DCN 3.5), Linux 7.2, Hyprland |
 | Base firmware | nyan Real kit Air 2 outputs (DP `46556947…`, MCU `950CA953…`) |
 
-Bridge state was read through a diagnostic MCU build that adds a read-only bridge
-register command, from the laptop and from an Android app on the Pixel. That diagnostic
-tooling is not part of this repository; the released patches only touch the DP image.
+- `mkcalc` + `off` (`F8C401B4…`): 1080p60 picture on Pixel 10 Pro (no HDCP), Linux laptop 1080p60/90 working; nyan true-720p mode remains broken.
+- `mkcalc` + `early-hdcp` on nyan base (`E9FAEF1B…`): verified offline with 8051 simulation and container/CRC/bank0/SHA checks (not yet hardware-flashed on Air 2 Pro).
 
-## Results with the released patch set (`mkcalc` + `nohdcp`)
+---
 
-| Host | Mode | Result |
-|---|---|---|
-| Pixel 10 Pro | 1080p60, HBR, 4 lanes | **picture**, panel VSYNC 60/s, PCR stable, link state `0B`; PLL ends on the bridge's own measured value |
-| Pixel 10 Pro | 1280×720 (nyan true-720p) | picture shifted / wrapping, judder |
-| Laptop | 1080p60 | picture (patch inactive: measurement non-zero) |
-| Laptop | 1080p90 | PCR locked and stable, link state `0B` (register check; not visually confirmed with this exact image) |
-| Laptop | 1280×720 (nyan true-720p) | picture shifted / wrapping |
-| Laptop | DPCD read | Bcaps `00`, RxCaps `00 00 00` |
+## Automated offline checks
 
-The official-base output (`82F168B4…`) applies the same patch bytes at the same vendor
-addresses and passes the builder's and the kit's checks, but was not flashed.
+Run `python tests/test_early_hdcp.py` and `python tools/flash_dp.py --offline-check <image>`:
 
-## Patch-set matrix on the Pixel (1080p60)
-
-| DP image (on nyan base) | Pixel |
-|---|---|
-| unpatched | black |
-| `nohdcp` | black (PCR measurement 0) |
-| `nohdcp` + RBR forced + Mvid gate bypass | black |
-| `mkcalc` (HDCP still advertised) | black (stall at state 8 during HDCP) |
-| constant PLL fallback + `nohdcp` + RBR + Mvid bypass | picture |
-| **`mkcalc` + `nohdcp`** (released) | **picture** |
-
-## 720p (nyan true-720p mode)
-
-| DP image | Laptop 720p |
-|---|---|
-| nyan unpatched | correct |
-| `mkcalc` + `nohdcp` | broken |
-| print-preserving variant of `mkcalc`, alone or with HDCP off | broken |
-| HDCP off that keeps the vendor "Valid" setup writes | broken |
-
-At 720p the PCR state was identical to the unpatched image (vendor-measured PLL value,
-band 4, stable). The cause was not isolated; 720p is listed as a known limitation.
-
-## Offline checks run by the builder
-
-- exact input SHA-256 (official `1140` or nyan Air 2 DP output);
-- guard bytes at every patch site;
-- only the patch records, the bank0 tag and the container CRC change;
-- bank0 tag (CRC-8) and container CRC-32 verified with the nyan kit's routines;
-- deterministic rebuild, pinned output SHA-256.
+- Exact input SHA-256 verification (official `1140` or nyan Air 2 DP output);
+- Guard-byte verification at every patch site (`0x472F`, `0x9166`, `0x37D0`, `0x5720`, `0x3408`);
+- Only the patch records, bank0 tag (`0x38`), and container CRC-32 (`0x00..0x03`) change;
+- Exact 8051 simulation of `0x5720` → `0x3408` verifying:
+  - `0x3512` (`LCALL 0x91FD`) and `0x385E` (`LCALL 0x9E8B`) remain untouched;
+  - `0x37D0` state-7 timer is `0x00C8` (200 ms);
+  - DPCD `0x6xxxx` reads return `0x00` during bring-up (`E0:90 != 0x0B` or `0666 == 0`) while clearing `06F0`;
+  - Non-`0x6xxxx` DPCD reads remain untouched at all times;
+  - DPCD `0x6921D` (`RxCaps`) and `0x68028` (`Bcaps`) pass through untouched once `E0:90 == 0x0B && 0666 != 0`;
+- Deterministic rebuild and pinned output SHA-256 verification for both `early-hdcp` and `off` on both bases.
