@@ -2,7 +2,7 @@
 """Flash the Pixel-fix DP image with the nyan Real firmware kit's own DP flasher.
 
 The kit's xreal/dp_flash.py is used unmodified.  At runtime this wrapper only adds the
-two output SHA-256s pinned in patches/build_dp.py to its allowlist (Air 2 / Air 2 Pro
+output SHA-256s pinned in patches/build_dp.py to its allowlist (Air 2 / Air 2 Pro
 PIDs).  Everything else is the kit's: PID and container checks, bank0 tag, the
 official recovery image requirement (nyan-real-firmware-kit/firmware/air2/1140),
 ack handling and the post-flash version read.
@@ -34,7 +34,7 @@ import build_dp          # noqa: E402  pinned outputs
 import dp_flash as F     # noqa: E402  nyan Real firmware kit, Apache-2.0
 
 AIR2_PIDS = {0x0428, 0x0432}
-PINNED = {out: "Pixel fix (mkcalc+nohdcp) on " + name for name, out in build_dp.INPUTS.values()}
+PINNED = dict(build_dp.PINNED_OUTPUTS)
 for digest, label in PINNED.items():
     F.KNOWN_IMAGES[digest] = (set(AIR2_PIDS), label)
 _approved = F.image_approved

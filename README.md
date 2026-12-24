@@ -1,11 +1,13 @@
 # xreal-pixel-patches
 
-Firmware patches that make **XREAL Air 2 / Air 2 Pro** glasses show a picture on the
-**Google Pixel 10 Pro** over USB-C DisplayPort.
+Firmware patches that make **XREAL Air 2 / Air 2 Pro** glasses work cleanly with
+**Google Pixel 10 Pro / Pixel 11 Pro** over USB-C DisplayPort — **with full HDCP 1.4 + 2.2
+(Netflix / DRM streaming) preserved on both Pixel and PC/Mac/Linux.**
 
-On a Pixel 10 Pro the glasses play sound, Android reports an external display, the link
-trains — and the screens stay black. This happens on official and on nyan Real firmware.
-The cause is in the glasses' DisplayPort bridge firmware, and this repository patches it.
+On a Pixel 10/11 Pro with stock or nyan Real firmware, the glasses play sound, Android reports
+an external display, the DP link trains — and the screens stay black. The root cause is in the
+glasses' LT7911 DisplayPort bridge firmware, and this repository patches it without disabling
+HDCP.
 
 ---
 
@@ -22,26 +24,18 @@ entirely at your own risk. Nobody here is responsible for a damaged device.**
   readback from the glasses is not available.
 - Read the nyan Real firmware kit's own warnings and instructions first. Everything here
   sits on top of that kit, and its rules apply.
-- **Tested on exactly one setup** (Air 2 Pro + Pixel 10 Pro, see below). Anything else is
-  untested.
 
 ---
 
-## 🙏 A BIG thank you to nyan (8796n)
+## 🙏 Credits & Thanks
 
-**This project would not exist without the [nyan Real firmware kit](https://github.com/8796n/nyan-real-firmware-kit)
-by [8796n](https://github.com/8796n).** nyan reverse-engineered the Air-family firmware
-container, its CRC and bank0 tag, the HID protocol, the DP-bridge and MCU flashing
-procedures, and published a careful, guarded, reproducible way to build and flash patched
-images — without distributing a single byte of firmware.
-
-Everything here stands on that work: the container and checksum code is nyan's, the
-flashing is done by nyan's flashers, the recommended base is nyan's Air 2 build, and the
-"patches, never firmware" approach is copied from nyan's kit on purpose. If this helps
-you, please go and star [nyan's kit](https://github.com/8796n/nyan-real-firmware-kit)
-and check out [nyan Real / Spatial Wall](https://github.com/8796n/nyan-real-spatial-wall).
-
-**ありがとうございます、nyan!**
+- **[nyan Real firmware kit](https://github.com/8796n/nyan-real-firmware-kit) by
+  [8796n](https://github.com/8796n):** reverse-engineered the Air-family firmware container,
+  CRC-32 and bank0 tag, HID protocol, and DP/MCU flashers, and established the
+  "patches, never firmware" approach. **ありがとうございます、nyan!**
+- **[ponetenop](https://github.com/ponetenop) & Antigravity (Google DeepMind):**
+  LT7911 `1140` disassembly, Pixel 11 Pro `dwc_dptx` kernel analysis, `early-hdcp` AUX-gating
+  implementation, 8051 simulation suite, and hardware verification on XREAL Air 2 + Pixel 11 Pro.
 
 ---
 
@@ -49,50 +43,49 @@ and check out [nyan Real / Spatial Wall](https://github.com/8796n/nyan-real-spat
 
 | Patch | Where | Effect |
 |---|---|---|
-| `mkcalc` | DP bridge, code `0x472F` + 145 bytes at `0x9166` | When the bridge's pixel-clock measurement comes back as zero (what happens with the Pixel 10 Pro), compute a starting PLL band/value from the video stream itself (link rate × Mvid / Nvid) so the pixel clock can lock. The bridge's own re-measurement then takes over. A normal (non-zero) measurement is left untouched. |
-| `nohdcp` | DP bridge, code `0x9219` (1 byte) | The glasses stop advertising HDCP, so the phone does not start HDCP while the link is coming up (that early handshake stalls the bridge's startup). |
+| `mkcalc` | DP bridge, code `0x472F` + 145 bytes at `0x9166` | When the bridge's pixel-clock measurement returns `0` (as on Pixel 10/11 Pro), compute a starting PLL band/MK from the video stream (`LINK_BW_SET × Mvid / (Nvid >> 6)`) so the PLL can lock; vendor re-measurement then takes over. Non-zero measurements (PC/Mac/Linux) are untouched. |
+| `early-hdcp` *(default)* | DP bridge, `0x37D0` (2 bytes) + `0x5720` + 38 bytes at `0x3408` | Keeps **100% stock HDCP init** at link state 2 (`0x3512`, before video starts) and stock monitor (`0x385E`), shortens link state 7's hardcoded `1000 ms` settle delay (`0x03E8`) to `200 ms` (`0x00C8`) so `mkcalc` + PCR lock + OLED bring-up finish ~500 ms *before* Pixel's one-shot `t = 1.03 s` HDCP probe, and gates DPCD `0x6xxxx` AUX reads at `0x5720` until video is live (`E0:90 == 0x0B && XDATA[0666] != 0`). Full stock HDCP 1.4 + 2.2 works cleanly on both Pixel and PC with zero glitching. |
+| `off` (`nohdcp`, *optional legacy*) | DP bridge, code `0x9219` (1 byte) | Original permanent HDCP-off mode (`--hdcp-mode off`) for compatibility or hosts where HDCP is not wanted. |
 
-Both are required. The full analysis — registers, firmware addresses, what was ruled
-out — is in [docs/root-cause.md](docs/root-cause.md); test results are in
+Full technical analysis — Pixel 11 kernel `dwc_dptx` logs, LT7911 disassembly, why deferring
+`0x91FD` after video start caused a ~2 s black bar on every host, and why `early-hdcp` avoids
+it — is in [docs/root-cause.md](docs/root-cause.md); test results are in
 [docs/verification.md](docs/verification.md).
 
-## Trade-offs
+## Notes & known limitations
 
-- **No HDCP on any host.** Protected video (Netflix and similar) will refuse to play or
-  drop to low resolution on the glasses, on every device. Normal desktop, games and video
-  are unaffected.
-- **nyan's true-720p mode is broken** with the patched nyan image (the picture wraps
-  vertically and judders). Use 1080p. The official base does not offer 720p at all.
-- 72 / 90 / 120 Hz and Full-SBS were not tested on the Pixel.
-- Only the DP bridge image is patched. Keep the MCU image that belongs to your base.
+- **Official `1140` base is recommended** if you don't need nyan's custom MCU modes: it
+  requires **no MCU re-flash** (keep official Air 2 MCU `09.1.00.180_20240507.bin`) and avoids
+  the broken `nyan` true-720p mode.
+- **nyan's true-720p mode** remains broken with the patched nyan image (use 1080p).
+- 72 / 90 / 120 Hz and Full-SBS have not been tested on Pixel.
+- Only the DP bridge image is patched. Always pair it with the MCU image of the same base.
 
-## Tested
+## Hardware tested
 
-| | |
-|---|---|
-| Glasses | XREAL Air 2 Pro (PID `0x0432`) |
-| Phone | Pixel 10 Pro, Android 17 beta (`DP11.260918.006`) — 1080p60, HBR, 4 lanes |
-| Also checked | Linux laptop (AMD Radeon 880M): still works |
-| Base | **nyan Air 2 build: hardware-tested.** Official base: built and checked offline only. |
-| Air 2 (non-Pro) | same image, untested |
+| Setup | Base & Mode | Result |
+|---|---|---|
+| **XREAL Air 2 (`0x0428`) + Google Pixel 11 Pro** (1080p60, HBR, 4 lanes) | Official `1140` + **`early-hdcp`** | **Picture + full HDCP working**: Pixel home screen and **Netflix** play cleanly on glasses with zero glitching |
+| **XREAL Air 2 (`0x0428`) + Windows PC** (USB-C DP) | Official `1140` + **`early-hdcp`** | **Picture + full HDCP working**: Windows desktop and **Netflix in Chrome** play cleanly with zero glitching |
+| **XREAL Air 2 Pro (`0x0432`) + Google Pixel 10 Pro** | nyan Air 2 + `off` (`nohdcp`) | Picture at 1080p60 (no HDCP) |
 
-## Inputs and outputs
+## Inputs and pinned outputs
 
-The builder accepts exactly one of these inputs and pins the output:
+The builder accepts exactly one of these inputs and verifies/pins the output SHA-256:
 
-| Base | Input DP image | Input SHA-256 | Output SHA-256 |
+| Base | Mode (`--hdcp-mode`) | Input SHA-256 | Output SHA-256 |
 |---|---|---|---|
-| nyan Real kit (recommended, tested) | nyan's Air 2 DP output | `46556947E81DD7EBBD7F26B2541B63E0362804C166C020639DA908D2ABB2F486` | `F8C401B4B724451963943AAE4F9A2CE4D9FC098959187D231E39AD81812A3AD8` |
-| official | `1140` | `350BACE369A83823D8EF867AE04AD07CF64D724C10EC7CEECFB83861AC9672F3` | `82F168B47BB1177AAEBF971AF76EDA27092107ED02F64BBBE345963E14709E2A` |
-
-Pair the patched DP image with the **MCU image of the same base**: nyan's Air 2 MCU
-output for the nyan base, the official `09.1.00.180_20240507.bin` for the official base.
+| **official `1140`** *(recommended)* | **`early-hdcp`** *(default)* | `350BACE369A83823D8EF867AE04AD07CF64D724C10EC7CEECFB83861AC9672F3` | `5DA57C8D9EEA9FFAE5A1F7B7CC9D2FD66C2A07ACB2B9CAD58AD0324ED62CC086` |
+| official `1140` | `off` (legacy `nohdcp`) | `350BACE369A83823D8EF867AE04AD07CF64D724C10EC7CEECFB83861AC9672F3` | `82F168B47BB1177AAEBF971AF76EDA27092107ED02F64BBBE345963E14709E2A` |
+| nyan Real kit Air 2 DP | **`early-hdcp`** *(default)* | `46556947E81DD7EBBD7F26B2541B63E0362804C166C020639DA908D2ABB2F486` | `E9FAEF1B4CA7AEB67F5DF95738228B4171D3FBFEAF47449ADCBF81F3F2E2CC35` |
+| nyan Real kit Air 2 DP | `off` (legacy `nohdcp`) | `46556947E81DD7EBBD7F26B2541B63E0362804C166C020639DA908D2ABB2F486` | `F8C401B4B724451963943AAE4F9A2CE4D9FC098959187D231E39AD81812A3AD8` |
 
 ## How to use
 
-Python 3.10+. Run everything from the repository root.
+Python 3.10+. Run everything from the repository root (on Windows, use `py` if `python` opens
+the Microsoft Store).
 
-### 1. Get the code (with nyan's kit as a submodule)
+### 1. Clone with submodule and install `hidapi`
 
 ```bash
 git clone --recursive https://github.com/mightatnight/xreal-pixel-patches
@@ -100,87 +93,85 @@ cd xreal-pixel-patches
 pip install -r requirements.txt        # hidapi, only needed for flashing
 ```
 
-### 2. Put the official firmware where nyan's kit expects it
+### 2. Place the official firmware files
 
-Follow the [nyan kit README](https://github.com/8796n/nyan-real-firmware-kit/blob/main/README.en.md):
-place the official Air 2 / Air 2 Pro files (you obtain them yourself) at
+Follow the [nyan kit README](https://github.com/8796n/nyan-real-firmware-kit/blob/main/README.en.md)
+and place your official Air 2 / Air 2 Pro firmware files at:
 
 ```
 nyan-real-firmware-kit/firmware/air2/1140
 nyan-real-firmware-kit/firmware/air2/09.1.00.180_20240507.bin
 ```
 
-and back them up somewhere else as well. The flashers refuse to run without them.
+Back them up separately. The flasher refuses to run without the official recovery image.
 
-### 3. Build the input and the patched DP image
+### 3. Build and verify the patched DP image
 
-nyan base (recommended — build nyan's images first with nyan's builders):
+**Official `1140` base (recommended — no MCU flash needed if already on official `09.1.00.180_20240507.bin`):**
+
+```bash
+python tests/test_early_hdcp.py
+python patches/build_dp.py --src nyan-real-firmware-kit/firmware/air2/1140 --out air2-dp-pixel-early-hdcp.bin
+python tools/flash_dp.py --offline-check air2-dp-pixel-early-hdcp.bin
+```
+
+**nyan Real kit base:**
 
 ```bash
 python nyan-real-firmware-kit/xreal/air2/build_dp.py  --src nyan-real-firmware-kit/firmware/air2/1140 --out air2-dp.bin
 python nyan-real-firmware-kit/xreal/air2/build_mcu.py --src nyan-real-firmware-kit/firmware/air2/09.1.00.180_20240507.bin --out air2-mcu.bin
-python patches/build_dp.py --src air2-dp.bin --out air2-dp-pixel.bin
+python patches/build_dp.py --src air2-dp.bin --out air2-dp-pixel-early-hdcp.bin
 ```
 
-official base:
+Pass `--hdcp-mode off` if you specifically want the legacy HDCP-disabled build.
+
+### 4. Flash
+
+Connect **only** the target Air 2 / Air 2 Pro glasses directly to your computer. Do not unplug
+or let the computer sleep during a transfer. On Linux run as root (or grant hidraw/USB access).
 
 ```bash
-python patches/build_dp.py --src nyan-real-firmware-kit/firmware/air2/1140 --out air2-dp-pixel.bin
+# Optional: only needed if switching between official and nyan MCU bases
+# python nyan-real-firmware-kit/xreal/mcu_flash.py --restore --flash            # official MCU
+# python nyan-real-firmware-kit/xreal/mcu_flash.py --image air2-mcu.bin --flash # nyan MCU
+
+# Inspect connected glasses & image, then flash DP bridge
+python tools/flash_dp.py
+python tools/flash_dp.py --image air2-dp-pixel-early-hdcp.bin
+python tools/flash_dp.py --image air2-dp-pixel-early-hdcp.bin --flash
 ```
 
-Check that the printed output SHA-256 matches the table above. `--check-only` builds in
-memory, `--verify FILE` proves an existing file is byte-identical.
-
-### 4. Flash — MCU first, then DP
-
-Connect only the target glasses directly to the computer. Do not unplug or let the
-computer sleep during a transfer. On Linux run as root (or grant hidraw/USB access).
-
-```bash
-# MCU of the same base
-python nyan-real-firmware-kit/xreal/mcu_flash.py --image air2-mcu.bin --flash     # nyan base
-python nyan-real-firmware-kit/xreal/mcu_flash.py --restore --flash                # official base
-
-# patched DP: inspect first, then write
-python tools/flash_dp.py --image air2-dp-pixel.bin
-python tools/flash_dp.py --image air2-dp-pixel.bin --flash
-```
-
-`tools/flash_dp.py` runs nyan's `dp_flash.py` unmodified and only allows the two pinned
-output hashes in addition to the kit's own. After the write the DP version must read
-`1140`; `1109` means the bridge fell back to its internal image (recoverable — flash a
-good image again).
+After flashing, the DP version must read `1140` (`1109` means bank0 fallback — recoverable by
+flashing a valid image again).
 
 ### 5. On the Pixel
 
-Plug the glasses in and **accept the "use / mirror display" prompt**. If it was dismissed
-once, Android keeps the external display disabled (black) until it is enabled again.
+Plug the glasses in and **accept the "use / mirror display" prompt**.
 
-## Going back
+## Going back to stock
 
 ```bash
-python tools/flash_dp.py --image air2-dp.bin --flash        # nyan's unpatched DP image
-python tools/flash_dp.py --restore --flash                  # official DP image
+python tools/flash_dp.py --restore --flash
 ```
-
-See the nyan kit's "If something goes wrong" section for fallback and bootloader recovery.
 
 ## Repository layout
 
 ```
-patches/build_dp.py     builds the patched DP image from your input (no hardware access)
-patches/mkcalc.asm      source of the 8051 fallback routine
-patches/asm8051.py      tiny assembler used to build it
-tools/flash_dp.py       allowlist wrapper around the nyan kit's DP flasher
-docs/                   root cause and verification
-nyan-real-firmware-kit/ submodule: https://github.com/8796n/nyan-real-firmware-kit
+patches/build_dp.py       builds & verifies the patched DP image (no hardware access)
+patches/mkcalc.asm        8051 PCR MK==0 fallback routine (145 bytes at 0x9166)
+patches/early_hdcp.asm    8051 DPCD 0x6xxxx AUX bring-up gate (38 bytes at 0x3408)
+patches/asm8051.py        tiny 8051 assembler used to build the patches
+tests/test_early_hdcp.py  8051 simulation & pinned-hash test suite
+tools/flash_dp.py         allowlist wrapper around nyan's DP flasher
+docs/                     root cause analysis and hardware verification
+nyan-real-firmware-kit/   submodule: https://github.com/8796n/nyan-real-firmware-kit
 ```
 
 ## License
 
-Apache License 2.0, the same as the nyan Real firmware kit. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE). The license covers this repository's code and documentation only, not
-any firmware it processes.
+Apache License 2.0, the same as the nyan Real firmware kit and upstream `xreal-pixel-patches`.
+See [LICENSE](LICENSE) and [NOTICE](NOTICE). The license covers this repository's code and
+documentation only, not any firmware it processes.
 
-Not affiliated with, endorsed by, or connected to XREAL, Google, or the nyan Real
-project. Product names are used only to identify the hardware.
+Not affiliated with, endorsed by, or connected to XREAL, Google, or the nyan Real project.
+Product names are used only to identify the hardware.

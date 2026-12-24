@@ -23,7 +23,7 @@ def num(t):
     return int(t[:-1], 16) if t.lower().endswith("h") else int(t, 0)
 
 
-def assemble(lines, origin):
+def assemble_with_labels(lines, origin):
     def encode(op, args, pc, labels, final):
         def target(t):
             if t in labels:
@@ -56,6 +56,8 @@ def assemble(lines, origin):
             return [0xB4, num(a[1][1:]), rel(a[2], 3)]
         if op == "CJNE" and u[0] in RN:
             return [0xB8 + RN[u[0]], num(a[1][1:]), rel(a[2], 3)]
+        if op == "DJNZ" and u[0] in RN:
+            return [0xD8 + RN[u[0]], rel(a[1], 2)]
         if op in ("PUSH", "POP"):
             return [0xC0 if op == "PUSH" else 0xD0, num(a[0])]
         if op == "DB":
@@ -67,6 +69,10 @@ def assemble(lines, origin):
         if op == "MOV":
             d, s = u
             if d == "DPTR": v = num(a[1][1:]); return [0x90, v >> 8, v & 0xFF]
+            if d == "A" and s == "@R0": return [0xE6]
+            if d == "A" and s == "@R1": return [0xE7]
+            if d == "@R0" and s == "A": return [0xF6]
+            if d == "@R1" and s == "A": return [0xF7]
             if d in RN and s == "A": return [0xF8 + RN[d]]
             if d == "A" and s in RN: return [0xE8 + RN[s]]
             if d in RN and s.startswith("#"): return [0x78 + RN[d], num(a[1][1:])]
@@ -95,5 +101,10 @@ def assemble(lines, origin):
 
     _, labels = one_pass({}, False)
     code, labels2 = one_pass(labels, False)
-    code, _ = one_pass(labels2, True)
+    code, labels3 = one_pass(labels2, True)
+    return code, labels3
+
+
+def assemble(lines, origin):
+    code, _ = assemble_with_labels(lines, origin)
     return code
